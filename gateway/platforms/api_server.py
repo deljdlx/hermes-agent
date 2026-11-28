@@ -67,7 +67,7 @@ _CAPABILITY_ENDPOINTS = (
     ("run_approval", ("POST", "/v1/runs/{run_id}/approval")),
     ("run_steer", ("POST", "/v1/runs/{run_id}/steer")),
     ("run_unknown_resolution", ("POST", "/v1/runs/{run_id}/resolve-unknown", "run_unknown_resolution")),
-    ("run_stop", ("POST", "/v1/runs/{run_id}/stop")), ("skills", ("GET", "/v1/skills")),
+    ("run_stop", ("POST", "/v1/runs/{run_id}/stop")), ("skills", ("GET", "/v1/skills")), ("skill", ("GET", "/v1/skills/{name}")),
     ("toolsets", ("GET", "/v1/toolsets")), ("sessions", ("GET", "/api/sessions")),
     ("session_create", ("POST", "/api/sessions")),
     ("session", ("GET", "/api/sessions/{session_id}")),
@@ -1573,6 +1573,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("GET", "/api/model/options", self._handle_model_options),
             ("GET", "/v1/capabilities", self._handle_capabilities),
             ("GET", "/v1/skills", self._handle_skills),
+            ("GET", "/v1/skills/{name:.+}", self._handle_skill_detail),
             ("GET", "/v1/toolsets", self._handle_toolsets),
             ("GET", "/api/sessions", self._handle_list_sessions),
             ("POST", "/api/sessions", self._handle_create_session),
@@ -2394,6 +2395,22 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             logger.exception("GET /v1/skills failed")
             return _error_response("Failed to enumerate skills", 500, err_type="server_error")
         return web.json_response({"object": "list", "data": skills})
+
+    @_require_auth
+    async def _handle_skill_detail(self, request: web.Request) -> web.Response:
+        """GET /v1/skills/{name} — one installed skill: its SKILL.md (raw, never pre-rendered: inline shell templating
+        must not run for a read), metadata and supporting files. Filesystem paths are left out."""
+        name = request.match_info.get("name", "")
+        try:
+            from tools.skills_tool import skill_view
+            result = json.loads(skill_view(name, preprocess=False))
+        except Exception:
+            logger.exception("GET /v1/skills/{name} failed")
+            return _error_response("Failed to read skill", 500, err_type="server_error")
+        if not result.get("success"):
+            return _error_response(str(result.get("error") or "Skill not found"), 404, code="skill_not_found")
+        keys = ("name", "description", "content", "tags", "related_skills", "linked_files", "readiness_status")
+        return web.json_response({key: result.get(key) for key in keys if key in result})
 
     @_require_auth
     async def _handle_toolsets(self, request: web.Request) -> web.Response:

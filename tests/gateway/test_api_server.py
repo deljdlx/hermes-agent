@@ -378,6 +378,7 @@ def _create_app(adapter: APIServerAdapter) -> web.Application:
     app.router.add_get("/api/model/options", adapter._handle_model_options)
     app.router.add_get("/v1/capabilities", adapter._handle_capabilities)
     app.router.add_get("/v1/skills", adapter._handle_skills)
+    app.router.add_get("/v1/skills/{name:.+}", adapter._handle_skill_detail)
     app.router.add_get("/v1/toolsets", adapter._handle_toolsets)
     app.router.add_post("/api/sessions/{session_id}/chat", adapter._handle_session_chat)
     app.router.add_post("/api/sessions/{session_id}/chat/stream", adapter._handle_session_chat_stream)
@@ -972,6 +973,31 @@ class TestSkillsEndpoint:
                 assert names == ["ascii-art", "github"]
                 for entry in data["data"]:
                     assert set(entry.keys()) >= {"name", "description", "category"}
+
+
+class TestSkillDetailEndpoint:
+    @pytest.mark.asyncio
+    async def test_skill_detail_returns_content_without_paths(self, adapter):
+        fake = json.dumps({"success": True, "name": "github", "description": "GitHub", "content": "# GitHub",
+                           "linked_files": {"references": ["references/api.md"]}, "path": "/secret/path/SKILL.md",
+                           "skill_dir": "/secret/path"})
+        with patch("tools.skills_tool.skill_view", return_value=fake) as view:
+            app = _create_app(adapter)
+            async with TestClient(TestServer(app)) as cli:
+                resp = await cli.get("/v1/skills/devops/github")
+                assert resp.status == 200
+                data = await resp.json()
+                assert data == {"name": "github", "description": "GitHub", "content": "# GitHub",
+                                "linked_files": {"references": ["references/api.md"]}}
+        view.assert_called_once_with("devops/github", preprocess=False)
+
+    @pytest.mark.asyncio
+    async def test_unknown_skill_is_404(self, adapter):
+        with patch("tools.skills_tool.skill_view", return_value=json.dumps({"success": False, "error": "Skill 'x' not found."})):
+            app = _create_app(adapter)
+            async with TestClient(TestServer(app)) as cli:
+                resp = await cli.get("/v1/skills/x")
+                assert resp.status == 404
 
 
 class TestToolsetsEndpoint:
