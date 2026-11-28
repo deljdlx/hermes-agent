@@ -67,7 +67,7 @@ _CAPABILITY_ENDPOINTS = (
     ("run_approval", ("POST", "/v1/runs/{run_id}/approval")),
     ("run_steer", ("POST", "/v1/runs/{run_id}/steer")),
     ("run_unknown_resolution", ("POST", "/v1/runs/{run_id}/resolve-unknown", "run_unknown_resolution")),
-    ("run_stop", ("POST", "/v1/runs/{run_id}/stop")), ("skills", ("GET", "/v1/skills")), ("skill", ("GET", "/v1/skills/{name}")), ("gateway_restart", ("POST", "/v1/gateway/restart")),
+    ("run_stop", ("POST", "/v1/runs/{run_id}/stop")), ("skills", ("GET", "/v1/skills")), ("skill", ("GET", "/v1/skills/{name}")), ("gateway_restart", ("POST", "/v1/gateway/restart")), ("gateway_update", ("POST", "/v1/gateway/update")),
     ("toolsets", ("GET", "/v1/toolsets")), ("sessions", ("GET", "/api/sessions")),
     ("session_create", ("POST", "/api/sessions")),
     ("session", ("GET", "/api/sessions/{session_id}")),
@@ -1575,6 +1575,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("GET", "/v1/skills", self._handle_skills),
             ("GET", "/v1/skills/{name:.+}", self._handle_skill_detail),
             ("POST", "/v1/gateway/restart", self._handle_gateway_restart),
+            ("GET", "/v1/gateway/update", self._handle_gateway_update_status),
+            ("POST", "/v1/gateway/update", self._handle_gateway_update),
             ("GET", "/v1/toolsets", self._handle_toolsets),
             ("GET", "/api/sessions", self._handle_list_sessions),
             ("POST", "/api/sessions", self._handle_create_session),
@@ -2430,6 +2432,38 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return _error_response("A gateway restart is already in progress", 409, code="restart_in_progress")
         logger.info("Gateway restart requested via api_server (active agents: %s)", active_agents)
         return web.json_response({"restarting": True, "active_agents": active_agents}, status=202)
+
+    @_require_auth
+    async def _handle_gateway_update_status(self, request: web.Request) -> web.Response:
+        """GET /v1/gateway/update — running version, allowed branches and the last update started from the API."""
+        from gateway.platforms import api_server_gateway_update as updater
+        try:
+            state = await asyncio.to_thread(updater.status)
+        except Exception:
+            logger.exception("GET /v1/gateway/update failed")
+            return _error_response("Failed to read update status", 500, err_type="server_error")
+        return web.json_response({"version": _hermes_version(), **state})
+
+    @_require_auth
+    async def _handle_gateway_update(self, request: web.Request) -> web.Response:
+        """POST /v1/gateway/update {"branch": "..."} — `hermes update --branch <b> --yes` detached (like /update);
+        the branch must be allowed (api_server.update_branches, else the current one). 202 once started."""
+        from gateway.platforms import api_server_gateway_update as updater
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except ValueError:
+            return _error_response("Invalid JSON body", 400)
+        branch = body.get("branch") if isinstance(body, dict) else None
+        if not isinstance(branch, str) or not branch.strip():
+            return _error_response("Field 'branch' is required", 400, param="branch")
+        try:
+            state = await asyncio.to_thread(updater.start, branch.strip())
+        except ValueError as e:
+            return _error_response(str(e), 403, code="branch_not_allowed", param="branch")
+        except RuntimeError as e:
+            return _error_response(str(e), 409, code="update_unavailable")
+        logger.info("Hermes update to branch %s started via api_server", branch.strip())
+        return web.json_response({"version": _hermes_version(), **state}, status=202)
 
     @_require_auth
     async def _handle_toolsets(self, request: web.Request) -> web.Response:
