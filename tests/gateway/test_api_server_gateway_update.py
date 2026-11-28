@@ -54,8 +54,10 @@ def test_status_reports_the_finished_run_and_refuses_a_second_concurrent_one(hom
     (home / ".api_update_state.json").write_text(json.dumps({"branch": "deljdlx", "started_at": "x"}))
     with patch.object(updater, "allowed_branches", return_value=["deljdlx"]), \
             patch.object(updater, "current_branch", return_value="deljdlx"), \
+            patch.object(updater, "current_commit", return_value="9e649ea"), \
             patch.object(updater, "_hermes_bin", return_value=["/bin/hermes"]):
         assert updater.status()["running"] is True
+        assert updater.status()["commit"] == "9e649ea"
         with pytest.raises(RuntimeError):
             updater.start("deljdlx")
         (home / ".api_update_exit_code").write_text("0")

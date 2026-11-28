@@ -39,6 +39,15 @@ def current_branch() -> Optional[str]:
     return branch if done.returncode == 0 and branch and branch != "HEAD" else None
 
 
+def current_commit() -> Optional[str]:
+    """Short hash of the checked-out commit: tells whether an update actually changed the code."""
+    from hermes_cli._startup_fast import project_root_str
+    done = subprocess.run(["git", "-C", project_root_str(), "rev-parse", "--short", "HEAD"],
+                          capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL, check=False)
+    commit = done.stdout.strip()
+    return commit if done.returncode == 0 and commit else None
+
+
 def allowed_branches() -> list[str]:
     """``api_server.update_branches`` from config.yaml, else only the branch currently checked out."""
     try:
@@ -71,7 +80,7 @@ def status() -> dict[str, Any]:
     running = bool(state) and exit_code is None
     return {"running": running, "branch": state.get("branch"), "started_at": state.get("started_at"),
             "exit_code": exit_code, "output_tail": output, "allowed_branches": allowed_branches(),
-            "current_branch": current_branch()}
+            "current_branch": current_branch(), "commit": current_commit()}
 
 
 def start(branch: str) -> dict[str, Any]:
