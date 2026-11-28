@@ -379,6 +379,7 @@ def _create_app(adapter: APIServerAdapter) -> web.Application:
     app.router.add_get("/v1/capabilities", adapter._handle_capabilities)
     app.router.add_get("/v1/skills", adapter._handle_skills)
     app.router.add_get("/v1/skills/{name:.+}", adapter._handle_skill_detail)
+    app.router.add_post("/v1/gateway/restart", adapter._handle_gateway_restart)
     app.router.add_get("/v1/toolsets", adapter._handle_toolsets)
     app.router.add_post("/api/sessions/{session_id}/chat", adapter._handle_session_chat)
     app.router.add_post("/api/sessions/{session_id}/chat/stream", adapter._handle_session_chat_stream)
@@ -998,6 +999,48 @@ class TestSkillDetailEndpoint:
             async with TestClient(TestServer(app)) as cli:
                 resp = await cli.get("/v1/skills/x")
                 assert resp.status == 404
+
+
+class TestGatewayRestartEndpoint:
+    @staticmethod
+    def _runner(*, started=False, draining=False, accepted=True):
+        runner = MagicMock()
+        runner._restart_task_started = started
+        runner._draining = draining
+        runner._running_agent_count.return_value = 2
+        runner.request_restart.return_value = accepted
+        return runner
+
+    @pytest.mark.asyncio
+    async def test_schedules_a_drain_aware_restart_like_the_slash_command(self, adapter):
+        adapter.gateway_runner = self._runner()
+        with patch("gateway.restart.is_gateway_supervisor_process", return_value=True), \
+                patch("gateway.restart.is_container_restart_context", return_value=False):
+            app = _create_app(adapter)
+            async with TestClient(TestServer(app)) as cli:
+                resp = await cli.post("/v1/gateway/restart")
+                assert resp.status == 202
+                assert await resp.json() == {"restarting": True, "active_agents": 2}
+        adapter.gateway_runner.request_restart.assert_called_once_with(detached=False, via_service=True)
+
+    @pytest.mark.asyncio
+    async def test_refuses_while_a_restart_is_under_way(self, adapter):
+        for runner in (self._runner(started=True), self._runner(draining=True), self._runner(accepted=False)):
+            adapter.gateway_runner = runner
+            with patch("gateway.restart.is_gateway_supervisor_process", return_value=True), \
+                    patch("gateway.restart.is_container_restart_context", return_value=False):
+                app = _create_app(adapter)
+                async with TestClient(TestServer(app)) as cli:
+                    resp = await cli.post("/v1/gateway/restart")
+                    assert resp.status == 409
+
+    @pytest.mark.asyncio
+    async def test_unavailable_without_a_runner(self, adapter):
+        adapter.gateway_runner = None
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            resp = await cli.post("/v1/gateway/restart")
+            assert resp.status == 503
 
 
 class TestToolsetsEndpoint:

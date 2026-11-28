@@ -67,7 +67,7 @@ _CAPABILITY_ENDPOINTS = (
     ("run_approval", ("POST", "/v1/runs/{run_id}/approval")),
     ("run_steer", ("POST", "/v1/runs/{run_id}/steer")),
     ("run_unknown_resolution", ("POST", "/v1/runs/{run_id}/resolve-unknown", "run_unknown_resolution")),
-    ("run_stop", ("POST", "/v1/runs/{run_id}/stop")), ("skills", ("GET", "/v1/skills")), ("skill", ("GET", "/v1/skills/{name}")),
+    ("run_stop", ("POST", "/v1/runs/{run_id}/stop")), ("skills", ("GET", "/v1/skills")), ("skill", ("GET", "/v1/skills/{name}")), ("gateway_restart", ("POST", "/v1/gateway/restart")),
     ("toolsets", ("GET", "/v1/toolsets")), ("sessions", ("GET", "/api/sessions")),
     ("session_create", ("POST", "/api/sessions")),
     ("session", ("GET", "/api/sessions/{session_id}")),
@@ -1574,6 +1574,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("GET", "/v1/capabilities", self._handle_capabilities),
             ("GET", "/v1/skills", self._handle_skills),
             ("GET", "/v1/skills/{name:.+}", self._handle_skill_detail),
+            ("POST", "/v1/gateway/restart", self._handle_gateway_restart),
             ("GET", "/v1/toolsets", self._handle_toolsets),
             ("GET", "/api/sessions", self._handle_list_sessions),
             ("POST", "/api/sessions", self._handle_create_session),
@@ -2411,6 +2412,24 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return _error_response(str(result.get("error") or "Skill not found"), 404, code="skill_not_found")
         keys = ("name", "description", "content", "tags", "related_skills", "linked_files", "readiness_status")
         return web.json_response({key: result.get(key) for key in keys if key in result})
+
+    @_require_auth
+    async def _handle_gateway_restart(self, request: web.Request) -> web.Response:
+        """POST /v1/gateway/restart — drain-aware restart of this gateway, the same path as the /restart slash
+        command: refuse new turns, let running work finish, then exit 75 for the supervisor to relaunch (or a
+        detached helper outside a supervisor). 202 once scheduled; 409 while a restart is already under way."""
+        runner = self.gateway_runner or request.app.get("gateway_runner")
+        if runner is None or not callable(getattr(runner, "request_restart", None)):
+            return _error_response("Gateway runner unavailable", 503, err_type="server_error")
+        if getattr(runner, "_restart_task_started", False) or getattr(runner, "_draining", False):
+            return _error_response("A gateway restart is already in progress", 409, code="restart_in_progress")
+        from gateway.restart import is_container_restart_context, is_gateway_supervisor_process
+        via_service = is_gateway_supervisor_process() or is_container_restart_context()
+        active_agents = runner._running_agent_count() if callable(getattr(runner, "_running_agent_count", None)) else 0
+        if not runner.request_restart(detached=not via_service, via_service=via_service):
+            return _error_response("A gateway restart is already in progress", 409, code="restart_in_progress")
+        logger.info("Gateway restart requested via api_server (active agents: %s)", active_agents)
+        return web.json_response({"restarting": True, "active_agents": active_agents}, status=202)
 
     @_require_auth
     async def _handle_toolsets(self, request: web.Request) -> web.Response:
