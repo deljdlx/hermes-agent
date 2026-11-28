@@ -37,6 +37,7 @@ def test_start_refuses_a_branch_outside_the_list(home):
 def test_start_spawns_a_detached_update_with_its_own_files(home):
     with patch.object(updater, "allowed_branches", return_value=["deljdlx"]), \
             patch.object(updater, "current_branch", return_value="deljdlx"), \
+            patch.object(updater, "current_commit", return_value="9e649ea"), \
             patch.object(updater, "_hermes_bin", return_value=["/bin/hermes"]), \
             patch("shutil.which", return_value=None), \
             patch("subprocess.Popen") as popen:
